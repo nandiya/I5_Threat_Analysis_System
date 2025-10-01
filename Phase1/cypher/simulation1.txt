@@ -1,0 +1,35 @@
+CALL gds.betweenness.write(
+  'attackGraph',
+  { writeProperty: 'betweenness' }
+)
+YIELD nodePropertiesWritten, computeMillis, writeMillis;
+
+
+// Get the max for scaling
+MATCH (n:Product)
+WHERE n.betweenness IS NOT NULL
+WITH max(n.betweenness) AS maxB
+// Scale all nodes that have betweenness
+MATCH (n:Product)
+WHERE n.betweenness IS NOT NULL
+SET n.betweenness_norm =
+  CASE WHEN maxB = 0 THEN 0.0 ELSE toFloat(n.betweenness) / maxB END;
+
+
+MATCH (n:Product)
+WHERE n.betweenness_norm IS NOT NULL AND n.criticality IS NOT NULL
+SET n.nodeCriticalityScore = toFloat(n.criticality) * n.betweenness_norm,
+    n.nodeRisk =
+      CASE
+        WHEN n.nodeCriticalityScore >= 6.0 THEN 'HIGH'
+        WHEN n.nodeCriticalityScore >= 3.0 THEN 'MEDIUM'
+        WHEN n.nodeCriticalityScore >  0.0 THEN 'LOW'
+        ELSE 'NONE'
+      END
+RETURN n.name AS node, n.type AS type,
+       n.criticality AS vulnerability_severity,
+       n.betweenness_norm AS weighted_centrality,
+       n.nodeCriticalityScore AS criticality_score,
+       n.nodeRisk AS risk
+ORDER BY criticality_score DESC
+LIMIT 25;

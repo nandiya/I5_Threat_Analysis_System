@@ -1,0 +1,35 @@
+// 1) Compute PageRank (skip if already present)
+CALL gds.pageRank.write(
+  'attackGraph',
+  { writeProperty: 'pageRank', maxIterations: 20 }
+)
+YIELD nodePropertiesWritten, computeMillis, writeMillis;
+
+// 2) InfluenceRisk for production DBs using CVE baseScore
+MATCH (p:Product {type:'DB'})
+OPTIONAL MATCH (p)-[:HAS_VULNERABILITY]->(c:CVE)
+WITH p,
+     // choose the strongest CVE severity per DB (use AVG or SUM if you prefer)
+     max(toFloat(coalesce(c.baseScore, 0.0))) AS baseScoreMax
+WITH p,
+     toFloat(coalesce(p.pageRank, 0.0)) AS pr,
+     baseScoreMax AS baseScore
+WITH p, pr, baseScore, (pr * baseScore) AS influenceRiskRaw
+SET p.baseScore_max   = baseScore,
+    p.influenceRisk   = influenceRiskRaw,
+    p.influenceRiskLevel =
+      CASE
+        WHEN influenceRiskRaw >= 6.0 THEN 'HIGH'
+        WHEN influenceRiskRaw >= 3.0 THEN 'MEDIUM'
+        WHEN influenceRiskRaw >  0.0 THEN 'LOW'
+        ELSE 'NONE'
+      END
+RETURN
+  p.product_id AS product_id,
+  p.name       AS name,
+  p.type       AS type,
+  pr           AS pageRank,
+  baseScore    AS baseScore_used,
+  p.influenceRisk AS influenceRisk,
+  p.influenceRiskLevel AS risk
+ORDER BY influenceRisk DESC;

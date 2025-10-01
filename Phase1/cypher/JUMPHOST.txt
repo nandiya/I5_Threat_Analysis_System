@@ -1,0 +1,56 @@
+// ---- JumpHost criticality = severity × normalized betweenness ----
+// Assumes a GDS graph 'commAttack' over (:Product)-[:ATTACKABLE]-(:Product)
+
+CALL {
+  // compute global max betweenness once for normalization
+  CALL gds.betweenness.stream('commAttack')
+  YIELD score
+  RETURN max(score) AS maxBet
+}
+
+CALL gds.betweenness.stream('commAttack')
+YIELD nodeId, score
+WITH gds.util.asNode(nodeId) AS n, score, maxBet
+// keep only JumpHosts (adjust if your naming differs)
+WHERE toUpper(coalesce(n.type,'')) = 'JUMPHOST'
+   OR toLower(coalesce(n.product,'')) CONTAINS 'jump'
+   OR toLower(coalesce(n.name,''))    CONTAINS 'jump'
+
+// --- Impact severity from vulnerabilities (HAS_VULNERABILITY)
+OPTIONAL MATCH (n)-[:HAS_VULNERABILITY|:AFFECTS]->(v:Vulnerability)
+WITH n, score, maxBet,
+     max(
+       coalesce(
+         CASE WHEN v.baseScore IS NOT NULL THEN toFloat(v.baseScore) END,   // 0..10 if present
+         CASE toLower(coalesce(v.baseSeverity,''))                           // map strings if needed
+           WHEN 'critical' THEN 9.0
+           WHEN 'high'     THEN 7.0
+           WHEN 'medium'   THEN 5.0
+           WHEN 'moderate' THEN 5.0
+           WHEN 'low'      THEN 3.0
+           ELSE NULL
+         END
+       )
+     ) AS maxScore
+
+WITH n, score, maxBet,
+     // normalize to 0..1; fallback to node-level severity if no vulns
+     coalesce(maxScore/10.0,
+       CASE toLower(coalesce(n.severity,'')) 
+         WHEN 'critical' THEN 0.9
+         WHEN 'high'     THEN 0.7
+         WHEN 'medium'   THEN 0.5
+         WHEN 'low'      THEN 0.3
+         ELSE 0.1
+       END
+     ) AS severity_num,
+     CASE WHEN maxBet = 0 THEN 0.0 ELSE score / maxBet END AS bet_norm
+
+RETURN
+  n.product_id                          AS product,
+  n.type                                AS type,
+  round(bet_norm, 6)                    AS betweenness_norm,
+  round(severity_num, 4)                AS severity,
+  round(severity_num * bet_norm, 6)     AS node_criticality
+ORDER BY node_criticality DESC
+LIMIT 25;
